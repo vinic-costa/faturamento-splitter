@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Divisor de Faturamento CSV</title>
+  <script src="https://cdn.jsdelivr.net/npm/papaparse@5.4.1/papaparse.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #111827;
+      --muted: #94a3b8;
+      --text: #e5e7eb;
+      --accent: #22c55e;
+      --accent-2: #38bdf8;
+      --danger: #ef4444;
+      --border: #334155;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: Arial, Helvetica, sans-serif;
+      background: linear-gradient(180deg, #0b1220 0%, #111827 100%);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 24px;
+    }
+
+    .container {
+      max-width: 900px;
+      margin: 0 auto;
+    }
+
+    .card {
+      background: rgba(17, 24, 39, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+    }
+
+    h1 {
+      margin-top: 0;
+      margin-bottom: 8px;
+      font-size: 28px;
+    }
+
+    p {
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .row {
+      display: flex;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin: 18px 0;
+      align-items: center;
+    }
+
+    .file-box {
+      flex: 1;
+      min-width: 260px;
+      padding: 16px;
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      background: rgba(15, 23, 42, 0.65);
+    }
+
+    input[type="file"],
+    input[type="number"] {
+      width: 100%;
+      margin-top: 8px;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: #0f172a;
+      color: var(--text);
+    }
+
+    button {
+      border: none;
+      border-radius: 12px;
+      padding: 12px 18px;
+      font-size: 15px;
+      font-weight: bold;
+      cursor: pointer;
+      transition: 0.2s ease;
+    }
+
+    .primary {
+      background: var(--accent);
+      color: #052e16;
+    }
+
+    .primary:hover { transform: translateY(-1px); }
+
+    .secondary {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+
+    .status {
+      margin-top: 18px;
+      padding: 14px;
+      border-radius: 12px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      white-space: pre-wrap;
+      line-height: 1.45;
+      font-family: Consolas, Monaco, monospace;
+      font-size: 13px;
+    }
+
+    .progress-wrap {
+      margin-top: 14px;
+      width: 100%;
+      height: 14px;
+      background: #0b1220;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+      transition: width 0.2s ease;
+    }
+
+    .hint {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+
+    .ok { color: #86efac; }
+    .error { color: #fca5a5; }
+    .warn { color: #fde68a; }
+
+    code {
+      background: #0b1220;
+      padding: 2px 6px;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Divisor de Faturamento CSV</h1>
+      <p>
+        Selecione <strong>qualquer arquivo CSV</strong> de faturamento no layout esperado, processe no navegador e baixe um <code>.zip</code>
+        com os arquivos separados em partes.
+      </p>
+
+      <div class="row">
+        <div class="file-box">
+          <label for="csvFile"><strong>Arquivo CSV</strong></label>
+          <input id="csvFile" type="file" accept=".csv,text/csv" />
+          <div class="hint">O nome do arquivo é livre. O importante é o CSV estar no layout esperado e separado por <code>;</code>.</div>
+        </div>
+
+        <div class="file-box" style="max-width: 220px;">
+          <label for="maxSizeMb"><strong>Tamanho máximo por parte (MB)</strong></label>
+          <input id="maxSizeMb" type="number" min="1" step="1" value="300" />
+          <div class="hint">Mesmo comportamento da sua lógica atual.</div>
+        </div>
+      </div>
+
+      <div class="row">
+        <button class="primary" id="processBtn">Processar e baixar ZIP</button>
+        <button class="secondary" id="exampleBtn" type="button">Mostrar regras usadas</button>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-bar" id="progressBar"></div>
+      </div>
+
+      <div class="status" id="status">Aguardando arquivo...</div>
+    </div>
+  </div>
+
+  <script>
+    const GROUP_COLUMNS = [
+      "COD__PRODUTO",
+      "COD__TABELA_PREÇO",
+      "MES_ANO",
+      "CENTRO_FATURAMENTO",
+      "COD__CANAL_DISTRIBUIÇAO",
+    ];
+
+    const FILTERED_CENTERS = new Set(["AT26", "AT34", "AD34", "AQ34"]);
+
+    const renameMap = {
+      "COD. PRODUTO": "COD__PRODUTO",
+      "COD. CLIENTE RECEBEDOR": "COD__CLIENTE_RECEBEDOR",
+      "COD. TABELA PREÇO": "COD__TABELA_PREÇO",
+      "MES ANO": "MES_ANO",
+      "CENTRO FATURAMENTO": "CENTRO_FATURAMENTO",
+      "COD. CANAL DISTRIBUIÇAO": "COD__CANAL_DISTRIBUIÇAO",
+
+      "ROB LIQUIDA R$": "ROB_LIQUIDA_R_",
+      "IMPOSTO TOTAL R$": "IMPOSTO_TOTAL_R_",
+      "CMV R$": "CMV_R_",
+      "DESCONTO CONTRATO R$": "DESCONTO_CONTRATO_R_",
+      "DESCONTO CONDICIONAL R$": "DESCONTO_CONDICIONAL_R_",
+      "DESCONTO INCONDICIONAL R$": "DESCONTO_INCONDICIONAL_R_",
+      "BONIFICACAO CUSTO R$": "BONIFICACAO_CUSTO_R_",
+      "MARGEM CONTRIBUICAO R$": "MARGEM_CONTRIBUICAO_R_",
+      "BONIFICACAO NOTA FISCAL R$": "BONIFICACAO_NOTA_FISCAL_R_",
+
+      "VOL. LIQUIDO MISTO": "VOL__LIQUIDO_MISTO",
+      "VOL. LIQUIDO UMB": "VOL__LIQUIDO_UMB",
+      "VOL. LIQUIDO UMV": "VOL__LIQUIDO_UMV",
+    };
+
+    const csvFileInput = document.getElementById("csvFile");
+    const maxSizeInput = document.getElementById("maxSizeMb");
+    const processBtn = document.getElementById("processBtn");
+    const exampleBtn = document.getElementById("exampleBtn");
+    const statusEl = document.getElementById("status");
+    const progressBar = document.getElementById("progressBar");
+
+    function setStatus(message, kind = "") {
+      statusEl.textContent = message;
+      statusEl.className = "status";
+      if (kind) statusEl.classList.add(kind);
+    }
+
+    function appendStatus(message) {
+      statusEl.textContent += "\n" + message;
+    }
+
+    function setProgress(percent) {
+      progressBar.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+    }
+
+    function bytesToMB(bytes) {
+      return (bytes / 1024 / 1024).toFixed(2);
+    }
+
+    function normalizeHeaders(row) {
+      const newRow = {};
+      for (const key of Object.keys(row)) {
+        const trimmed = (key || "").trim();
+        const renamed = renameMap[trimmed] || trimmed;
+        newRow[renamed] = row[key];
+      }
+      return newRow;
+    }
+
+    function compareRows(a, b) {
+      for (const col of GROUP_COLUMNS) {
+        const av = String(a[col] ?? "");
+        const bv = String(b[col] ?? "");
+        const cmp = av.localeCompare(bv, "pt-BR");
+        if (cmp !== 0) return cmp;
+      }
+      return 0;
+    }
+
+    function groupKey(row) {
+      return GROUP_COLUMNS.map(col => String(row[col] ?? "")).join("\u001F");
+    }
+
+    function unparseRows(rows, includeHeader) {
+      if (!rows.length) return "";
+      return Papa.unparse(rows, {
+        header: includeHeader,
+        delimiter: ";",
+        newline: "\n",
+        skipEmptyLines: false
+      });
+    }
+
+    function downloadBlob(blob, filename) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    async function processFile() {
+      const file = csvFileInput.files[0];
+      const maxSizeMb = Number(maxSizeInput.value || "300");
+
+      if (!file) {
+        setStatus("Selecione um arquivo CSV antes de processar.", "error");
+        return;
+      }
+
+      if (!Number.isFinite(maxSizeMb) || maxSizeMb <= 0) {
+        setStatus("Informe um tamanho máximo válido em MB.", "error");
+        return;
+      }
+
+      processBtn.disabled = true;
+      setProgress(2);
+      setStatus("Lendo arquivo...");
+      await new Promise(r => setTimeout(r, 30));
+
+      Papa.parse(file, {
+        header: true,
+        delimiter: ";",
+        skipEmptyLines: false,
+        dynamicTyping: false,
+        complete: async function(results) {
+          try {
+            setProgress(15);
+            setStatus("Normalizando colunas...");
+
+            if (results.errors && results.errors.length) {
+              appendStatus(`Aviso: ${results.errors.length} ocorrência(s) de parsing detectada(s).`);
+            }
+
+            let rows = results.data.map(normalizeHeaders);
+
+            if (!rows.length) {
+              throw new Error("O arquivo está vazio ou não foi possível ler linhas válidas.");
+            }
+
+            const columns = Object.keys(rows[0]);
+            const missing = GROUP_COLUMNS.filter(col => !columns.includes(col));
+
+            if (missing.length) {
+              throw new Error(
+                "As colunas obrigatórias não foram encontradas após o rename. O nome do arquivo pode ser qualquer um, mas o conteúdo precisa seguir o layout esperado.\n\nColunas faltando: " +
+                JSON.stringify(missing) +
+                "\n\nColunas disponíveis: " +
+                JSON.stringify(columns)
+              );
+            }
+
+            setProgress(28);
+            setStatus("Aplicando filtro de centros...");
+            rows = rows.filter(row => !FILTERED_CENTERS.has(String(row["CENTRO_FATURAMENTO"] ?? "").trim()));
+
+            setProgress(42);
+            setStatus("Ordenando dados...");
+            rows.sort(compareRows);
+
+            setProgress(58);
+            setStatus("Montando partes...");
+
+            const maxBytes = maxSizeMb * 1024 * 1024;
+            const encoder = new TextEncoder();
+            const zip = new JSZip();
+
+            let currentFileIdx = 1;
+            let currentPartsRows = [];
+            let currentFileBytes = 0;
+            let previousGroupKey = null;
+            let currentGroupRows = [];
+            const fileSummaries = [];
+
+            function flushCurrentFile() {
+              if (!currentPartsRows.length) return;
+              const csvContent = "\uFEFF" + unparseRows(currentPartsRows, true);
+              const fileName = `parte_${currentFileIdx}.csv`;
+              zip.file(fileName, csvContent);
+              fileSummaries.push(`${fileName} => ${bytesToMB(encoder.encode(csvContent).length)} MB`);
+              currentFileIdx += 1;
+              currentPartsRows = [];
+              currentFileBytes = 0;
+            }
+
+            function appendGroupToCurrentFile(groupRows) {
+              if (!groupRows.length) return;
+              const includeHeader = currentPartsRows.length === 0;
+              const groupCsv = unparseRows(groupRows, includeHeader);
+              const groupBytes = encoder.encode(groupCsv).length;
+
+              if (currentFileBytes > 0 && currentFileBytes + groupBytes > maxBytes) {
+                flushCurrentFile();
+              }
+
+              currentPartsRows.push(...groupRows);
+              currentFileBytes += groupBytes;
+            }
+
+            for (let i = 0; i < rows.length; i++) {
+              const row = rows[i];
+              const gk = groupKey(row);
+
+              if (previousGroupKey === null) {
+                previousGroupKey = gk;
+                currentGroupRows.push(row);
+              } else if (gk === previousGroupKey) {
+                currentGroupRows.push(row);
+              } else {
+                appendGroupToCurrentFile(currentGroupRows);
+                currentGroupRows = [row];
+                previousGroupKey = gk;
+              }
+
+              if (i % 5000 === 0) {
+                const pct = 58 + ((i / Math.max(rows.length, 1)) * 24);
+                setProgress(pct);
+                await new Promise(r => setTimeout(r, 0));
+              }
+            }
+
+            appendGroupToCurrentFile(currentGroupRows);
+            flushCurrentFile();
+
+            setProgress(88);
+            setStatus("Gerando ZIP para download...");
+
+            const now = new Date();
+            const yyyy = now.getFullYear();
+            const mm = String(now.getMonth() + 1).padStart(2, "0");
+            const dd = String(now.getDate()).padStart(2, "0");
+            const zipName = `faturamento_dividido_${dd}-${mm}-${yyyy}.zip`;
+
+            const blob = await zip.generateAsync(
+              { type: "blob" },
+              (metadata) => {
+                const pct = 88 + (metadata.percent * 0.12);
+                setProgress(pct);
+              }
+            );
+
+            downloadBlob(blob, zipName);
+            setProgress(100);
+
+            setStatus(
+              [
+                "Processamento finalizado com sucesso.",
+                `Linhas processadas: ${rows.length}`,
+                `Arquivos gerados: ${fileSummaries.length}`,
+                "",
+                ...fileSummaries
+              ].join("\n"),
+              "ok"
+            );
+          } catch (error) {
+            console.error(error);
+            setProgress(0);
+            setStatus(`Erro: ${error.message}`, "error");
+          } finally {
+            processBtn.disabled = false;
+          }
+        },
+        error: function(error) {
+          console.error(error);
+          processBtn.disabled = false;
+          setProgress(0);
+          setStatus(`Erro ao ler o CSV: ${error.message}`, "error");
+        }
+      });
+    }
+
+    processBtn.addEventListener("click", processFile);
+
+    exampleBtn.addEventListener("click", () => {
+      setStatus(
+`Regras aplicadas:
+1. Lê o CSV com separador ";"
+2. Faz trim no header
+3. Renomeia colunas conforme o mapa
+4. Valida se existem as colunas de agrupamento
+5. Remove centros: AT26, AT34, AD34, AQ34
+6. Ordena por:
+   - COD__PRODUTO
+   - COD__TABELA_PREÇO
+   - MES_ANO
+   - CENTRO_FATURAMENTO
+   - COD__CANAL_DISTRIBUIÇAO
+7. Gera parte_1.csv, parte_2.csv, ...
+8. Baixa tudo em um ZIP`
+      );
+    });
+  </script>
+</body>
+</html>
